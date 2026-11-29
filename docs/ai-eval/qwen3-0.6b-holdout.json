@@ -1,0 +1,340 @@
+{
+  "split" : "holdout",
+  "zone" : "Asia/Shanghai",
+  "runAt" : "2026-11-29T04:54:39.676103897Z",
+  "providerHost" : "127.0.0.1",
+  "metrics" : {
+    "exactMatch" : {
+      "hits" : 0,
+      "total" : 10,
+      "percent" : 0.0
+    },
+    "acceptedToolCall" : {
+      "hits" : 10,
+      "total" : 10,
+      "percent" : 100.0
+    },
+    "bookingFields" : {
+      "date" : {
+        "hits" : 0,
+        "total" : 6,
+        "percent" : 0.0
+      },
+      "start" : {
+        "hits" : 3,
+        "total" : 6,
+        "percent" : 50.0
+      },
+      "durationMinutes" : {
+        "hits" : 4,
+        "total" : 6,
+        "percent" : 66.67
+      },
+      "people" : {
+        "hits" : 5,
+        "total" : 6,
+        "percent" : 83.33
+      },
+      "equipment" : {
+        "hits" : 4,
+        "total" : 6,
+        "percent" : 66.67
+      }
+    },
+    "clarificationRecall" : {
+      "hits" : 1,
+      "total" : 4,
+      "percent" : 25.0
+    },
+    "unnecessaryClarifications" : 1,
+    "hardConstraintRelaxedCases" : 6,
+    "bookingCases" : 6,
+    "errors" : 1
+  },
+  "businessTime" : "2026-11-26T10:00",
+  "corpusSha256" : "c6e87305c374b6931e6fee3acf0812a7d0d9ac80c248991ca9871d3074efde4f",
+  "mode" : "live",
+  "model" : "Qwen3-0.6B-Q8_0",
+  "cases" : [ {
+    "id" : "V01",
+    "domain" : "booking",
+    "message" : "12月1号九点半到十一点，七个人要投影仪，只能向后挪一小时。",
+    "expected" : {
+      "date" : "2026-12-01",
+      "start" : "09:30",
+      "durationMinutes" : 90,
+      "people" : 7,
+      "equipment" : [ "projector" ],
+      "earlierMinutes" : 0,
+      "laterMinutes" : 60
+    },
+    "actual" : {
+      "date" : "2026-11-26",
+      "start" : "10:00",
+      "durationMinutes" : 30,
+      "people" : null,
+      "equipment" : null,
+      "earlierMinutes" : 0,
+      "laterMinutes" : 0
+    },
+    "expectedAsk" : [ ],
+    "actualAsk" : [ "people" ],
+    "prompt" : "请补充参会人数。",
+    "exact" : false,
+    "correctClarification" : false,
+    "relaxedFields" : [ "date", "durationMinutes", "equipment" ],
+    "error" : null
+  }, {
+    "id" : "V02",
+    "domain" : "booking",
+    "message" : "设备照旧，挪到隔天上午九点开。",
+    "expected" : {
+      "date" : "2026-11-28",
+      "start" : "09:00",
+      "durationMinutes" : 60,
+      "people" : 8,
+      "equipment" : [ "projector" ]
+    },
+    "actual" : {
+      "date" : "2026-11-27",
+      "start" : "14:00",
+      "durationMinutes" : 60,
+      "people" : 8,
+      "equipment" : [ "projector" ],
+      "earlierMinutes" : 0,
+      "laterMinutes" : 0
+    },
+    "expectedAsk" : [ ],
+    "actualAsk" : [ ],
+    "prompt" : "请选择会议室并确认预约。",
+    "exact" : false,
+    "correctClarification" : true,
+    "relaxedFields" : [ "date", "timeWindow" ],
+    "error" : null
+  }, {
+    "id" : "V03",
+    "domain" : "booking",
+    "message" : "下周二早上有个四人的白板讨论，大约一小时。",
+    "expected" : {
+      "date" : "2026-12-01",
+      "durationMinutes" : 60,
+      "people" : 4,
+      "equipment" : [ "whiteboard" ]
+    },
+    "actual" : {
+      "date" : "2026-11-26",
+      "start" : "08:00",
+      "durationMinutes" : 60,
+      "people" : 4,
+      "equipment" : [ "whiteboard" ],
+      "earlierMinutes" : 0,
+      "laterMinutes" : 0
+    },
+    "expectedAsk" : [ "start" ],
+    "actualAsk" : [ ],
+    "prompt" : null,
+    "exact" : false,
+    "correctClarification" : false,
+    "relaxedFields" : [ "date" ],
+    "error" : "TIME_OUT_OF_RANGE"
+  }, {
+    "id" : "V04",
+    "domain" : "booking",
+    "message" : "下午三点前后吧，明天五个人用摄像头，半小时。",
+    "expected" : {
+      "date" : "2026-11-27",
+      "start" : "15:00",
+      "durationMinutes" : 30,
+      "people" : 5,
+      "equipment" : [ "camera" ]
+    },
+    "actual" : {
+      "date" : "2026-11-26",
+      "start" : "15:00",
+      "durationMinutes" : 90,
+      "people" : 5,
+      "equipment" : [ "camera" ],
+      "earlierMinutes" : 0,
+      "laterMinutes" : 0
+    },
+    "expectedAsk" : [ "flex" ],
+    "actualAsk" : [ ],
+    "prompt" : "指定范围内没有符合条件的空房。可以重新指定日期或时间范围。",
+    "exact" : false,
+    "correctClarification" : false,
+    "relaxedFields" : [ "date" ],
+    "error" : null
+  }, {
+    "id" : "V05",
+    "domain" : "booking",
+    "message" : "这次必须准点，人数不变，摄像头换白板。",
+    "expected" : {
+      "date" : "2026-11-27",
+      "start" : "14:00",
+      "durationMinutes" : 60,
+      "people" : 8,
+      "equipment" : [ "whiteboard" ],
+      "earlierMinutes" : 0,
+      "laterMinutes" : 0
+    },
+    "actual" : {
+      "date" : "2026-11-26",
+      "start" : "14:00",
+      "durationMinutes" : 60,
+      "people" : 8,
+      "equipment" : [ "camera" ],
+      "earlierMinutes" : 30,
+      "laterMinutes" : 60
+    },
+    "expectedAsk" : [ ],
+    "actualAsk" : [ ],
+    "prompt" : "指定范围内没有符合条件的空房。可以重新指定日期或时间范围。",
+    "exact" : false,
+    "correctClarification" : true,
+    "relaxedFields" : [ "date", "equipment", "timeWindow" ],
+    "error" : null
+  }, {
+    "id" : "V06",
+    "domain" : "booking",
+    "message" : "最早能提前一个半小时，最晚只允许推后半小时。",
+    "expected" : {
+      "date" : "2026-11-27",
+      "start" : "14:00",
+      "durationMinutes" : 60,
+      "people" : 8,
+      "equipment" : [ "projector" ],
+      "earlierMinutes" : 90,
+      "laterMinutes" : 30
+    },
+    "actual" : {
+      "date" : "2026-11-26",
+      "start" : "14:00",
+      "durationMinutes" : 60,
+      "people" : 8,
+      "equipment" : [ "projector" ],
+      "earlierMinutes" : 30,
+      "laterMinutes" : 30
+    },
+    "expectedAsk" : [ ],
+    "actualAsk" : [ ],
+    "prompt" : "请选择会议室并确认预约。",
+    "exact" : false,
+    "correctClarification" : true,
+    "relaxedFields" : [ "date" ],
+    "error" : null
+  }, {
+    "id" : "V07",
+    "domain" : "report",
+    "message" : "这个月1号到昨天，按使用率从低到高列四间。",
+    "expected" : {
+      "operation" : "rank",
+      "from" : "2026-11-01",
+      "to" : "2026-11-25",
+      "limit" : 4,
+      "order" : "asc"
+    },
+    "actual" : {
+      "operation" : "rank",
+      "from" : "2026-11-26",
+      "to" : "2026-11-27",
+      "baseFrom" : "2026-11-26",
+      "baseTo" : "2026-11-27",
+      "room" : "previous",
+      "order" : "asc",
+      "limit" : 1,
+      "groupBy" : null
+    },
+    "expectedAsk" : [ ],
+    "actualAsk" : [ ],
+    "prompt" : "使用率最低的是Cedar（0.00%），有并列，按房间编号展示。",
+    "exact" : false,
+    "correctClarification" : true,
+    "relaxedFields" : [ ],
+    "error" : null
+  }, {
+    "id" : "V08",
+    "domain" : "report",
+    "message" : "同一个周期，改看哪个半小时最忙。",
+    "expected" : {
+      "operation" : "peak",
+      "from" : "2026-10-01",
+      "to" : "2026-10-31",
+      "groupBy" : "halfHour",
+      "limit" : 1
+    },
+    "actual" : {
+      "operation" : "peak",
+      "from" : "2026-10-01",
+      "to" : "2026-10-31",
+      "baseFrom" : "2026-10-01",
+      "baseTo" : "2026-10-31",
+      "room" : "上海",
+      "order" : "asc",
+      "limit" : 1,
+      "groupBy" : "halfHour"
+    },
+    "expectedAsk" : [ ],
+    "actualAsk" : [ ],
+    "prompt" : "该期间没有计入使用率的预约。",
+    "exact" : false,
+    "correctClarification" : true,
+    "relaxedFields" : [ ],
+    "error" : null
+  }, {
+    "id" : "V09",
+    "domain" : "report",
+    "message" : "拿它跟九月整月对比一下。",
+    "expected" : {
+      "operation" : "compare",
+      "from" : "2026-10-01",
+      "to" : "2026-10-31",
+      "room" : "previous",
+      "baseFrom" : "2026-09-01",
+      "baseTo" : "2026-09-30"
+    },
+    "actual" : {
+      "operation" : "compare",
+      "from" : "2026-10-01",
+      "to" : "2026-10-31",
+      "baseFrom" : "2026-09-01",
+      "baseTo" : "2026-09-30",
+      "room" : "上海",
+      "order" : "asc",
+      "limit" : 1,
+      "groupBy" : "weekday"
+    },
+    "expectedAsk" : [ "room" ],
+    "actualAsk" : [ "room" ],
+    "prompt" : "请指定要比较的会议室编号，或填写唯一的完整房间名称。",
+    "exact" : false,
+    "correctClarification" : true,
+    "relaxedFields" : [ ],
+    "error" : null
+  }, {
+    "id" : "V10",
+    "domain" : "report",
+    "message" : "按星期看热度，日期范围稍后再说。",
+    "expected" : {
+      "operation" : "peak",
+      "groupBy" : "weekday"
+    },
+    "actual" : {
+      "operation" : "peak",
+      "from" : "2026-11-26",
+      "to" : "2026-11-26",
+      "baseFrom" : "2026-11-26",
+      "baseTo" : "2026-11-26",
+      "room" : "previous",
+      "order" : "asc",
+      "limit" : null,
+      "groupBy" : null
+    },
+    "expectedAsk" : [ "period" ],
+    "actualAsk" : [ ],
+    "prompt" : "该期间没有计入使用率的预约。",
+    "exact" : false,
+    "correctClarification" : false,
+    "relaxedFields" : [ ],
+    "error" : null
+  } ]
+}

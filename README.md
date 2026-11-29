@@ -12,7 +12,7 @@ docker compose run --build --rm demo
 
 脚本注册两名临时员工。第一名查找“14 点、10 人、带摄像头”的房间，另一名先订走它。首次确认返回 HTTP 409 和 14:30 的候选。员工选择新时段后，脚本丢弃成功响应体，从日程读取预约编号，再重发确认请求，核对回执编号相同、日程仅有一笔，最后取消演示预约。若断言失败，命令返回非零。
 
-演示通过固定的工具调用样例免密钥重放中文输入，实际运行 Spring Boot、Flyway 和 MySQL。首次运行需要下载镜像和 Maven 依赖。服务监听本机 18080 端口；结束后运行 `docker compose down`。真实模型配置和独立验证集见下方「中文需求理解基准」。
+演示通过固定的工具调用样例免密钥重放中文输入，实际运行 Spring Boot、Flyway 和 MySQL。首次运行需要下载镜像和 Maven 依赖。服务监听本机 18080 端口；结束后运行 `docker compose down`。另见[真实中文模型评测、失败样例与逐题结果](docs/ai-eval/README.md)。
 
 真实 MySQL 集成测试验证了 **6 个并发请求抢同一时段时仅 1 笔预约成功**，以及改期冲突后原预约和时段仍然保留。[查看集成测试](platform/src/test/java/rooms/MySqlBookingTest.java)
 

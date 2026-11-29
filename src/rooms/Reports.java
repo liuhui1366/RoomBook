@@ -11,7 +11,7 @@ final class Reports {
             throw new Problem(400,"Use a range of at most 366 days and granularity week or month");
         return db.transaction(c -> {
             c.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
-            RangeData data = new RangeData(c, from, to);
+            RangeData data = new RangeData(c, from, to, true);
             StringJoiner buckets=new StringJoiner(",","[","]");
             LocalDate start=from;
             while(!start.isAfter(to)) {
@@ -26,13 +26,15 @@ final class Reports {
     }
 
     private static final class RoomCalendar {
+        final String label;
         final boolean enabled;
         final Map<Integer, BitSet> weekly = new HashMap<>();
         final Map<LocalDate, BitSet> overrides = new HashMap<>();
         static final BitSet DEFAULT_HOURS = slots(540, 1080);
 
-        RoomCalendar(boolean enabled) {
+        RoomCalendar(boolean enabled, String label) {
             this.enabled = enabled;
+            this.label = label;
         }
 
         BitSet hours(LocalDate date, boolean holiday) {
@@ -60,12 +62,12 @@ final class Reports {
         final Set<LocalDate> holidays = new HashSet<>();
         final Map<LocalDate, DayData> days = new HashMap<>();
 
-        RangeData(Connection c, LocalDate from, LocalDate to) throws SQLException {
+        RangeData(Connection c, LocalDate from, LocalDate to, boolean includeUsers) throws SQLException {
             java.sql.Date first = java.sql.Date.valueOf(from), last = java.sql.Date.valueOf(to);
             for (LocalDate date = from; !date.isAfter(to); date = date.plusDays(1))
                 days.put(date, new DayData());
-            for (String[] r : Database.rows(c, "SELECT id,enabled FROM rooms WHERE deleted=0"))
-                rooms.put(Integer.parseInt(r[0]), new RoomCalendar("1".equals(r[1])));
+            for (String[] r : Database.rows(c, "SELECT id,enabled,label FROM rooms WHERE deleted=0"))
+                rooms.put(Integer.parseInt(r[0]), new RoomCalendar("1".equals(r[1]), r[2]));
             for (String[] r : Database.rows(c, "SELECT room,weekday,opens,closes FROM room_hours")) {
                 RoomCalendar room = rooms.get(Integer.parseInt(r[0]));
                 if (room != null) room.weekly.put(Integer.parseInt(r[1]), slots(Integer.parseInt(r[2]), Integer.parseInt(r[3])));
@@ -81,16 +83,18 @@ final class Reports {
                 day.maintenance.computeIfAbsent(Integer.parseInt(r[0]), id -> new BitSet(48))
                     .set(Integer.parseInt(r[2]) / 30, Integer.parseInt(r[3]) / 30);
             }
-            String sql = "SELECT booked_day,room,first_min,last_min,owner_name,status,checkin_required FROM bookings WHERE booked_day BETWEEN ? AND ?";
+            String sql = "SELECT booked_day,room,first_min,last_min,status" +
+                    (includeUsers ? ",owner_name,checkin_required" : "") + " FROM bookings WHERE booked_day BETWEEN ? AND ?";
             try (PreparedStatement p = Database.prepare(c, sql, first, last); ResultSet r = p.executeQuery()) {
                 while (r.next()) {
                     DayData day = days.get(r.getDate(1).toLocalDate());
-                    String status = r.getString(6);
+                    String status = r.getString(5);
                     if ("CONFIRMED".equals(status) || "CHECKED_IN".equals(status) || "COMPLETED".equals(status)) {
                         day.occupied.computeIfAbsent(r.getInt(2), id -> new BitSet(48))
                             .set(r.getInt(3) / 30, r.getInt(4) / 30);
                     }
-                    int[] counts = day.users.computeIfAbsent(r.getString(5), owner -> new int[3]);
+                    if (!includeUsers) continue;
+                    int[] counts = day.users.computeIfAbsent(r.getString(6), owner -> new int[3]);
                     counts[0]++;
                     boolean noShow = "NO_SHOW".equals(status);
                     if (r.getInt(7) == 1 && (noShow || "CHECKED_IN".equals(status) || "COMPLETED".equals(status))) {
@@ -102,10 +106,21 @@ final class Reports {
         }
     }
 
-    private static String bucket(RangeData data, LocalDate start, LocalDate end) {
-        Map<Integer,int[]> metrics=new TreeMap<>();
-        Map<String,int[]> users=new TreeMap<>();
-        Map<String,Integer> peaks=new TreeMap<>();
+    static final class Totals {
+        final Map<Integer,String> labels = new TreeMap<>();
+        final Map<Integer,int[]> metrics = new TreeMap<>();
+        final Map<String,Integer> peaks = new TreeMap<>();
+    }
+
+    static Totals totals(Connection c, LocalDate from, LocalDate to) throws SQLException {
+        return aggregate(new RangeData(c, from, to, false), from, to, null);
+    }
+
+    private static Totals aggregate(RangeData data, LocalDate start, LocalDate end, Map<String,int[]> users) {
+        Totals totals = new Totals();
+        Map<Integer,int[]> metrics = totals.metrics;
+        Map<String,Integer> peaks = totals.peaks;
+        data.rooms.forEach((id, room) -> totals.labels.put(id, room.label));
         for (int room : data.rooms.keySet()) metrics.put(room, new int[2]);
         for (LocalDate date = start; !date.isAfter(end); date = date.plusDays(1)) {
             DayData day = data.days.get(date);
@@ -126,11 +141,19 @@ final class Reports {
                 for (int slot = available.nextSetBit(0); slot >= 0; slot = available.nextSetBit(slot + 1))
                     peaks.merge(date.getDayOfWeek().getValue() + "@" + Server.time("" + (slot * 30)), 1, Integer::sum);
             }
-            day.users.forEach((owner, daily) -> {
+            if (users != null) day.users.forEach((owner, daily) -> {
                 int[] counts = users.computeIfAbsent(owner, key -> new int[3]);
                 for (int i = 0; i < counts.length; i++) counts[i] += daily[i];
             });
         }
+        return totals;
+    }
+
+    private static String bucket(RangeData data, LocalDate start, LocalDate end) {
+        Map<String,int[]> users = new TreeMap<>();
+        Totals totals = aggregate(data,start,end,users);
+        Map<Integer,int[]> metrics = totals.metrics;
+        Map<String,Integer> peaks = totals.peaks;
         StringJoiner rooms=new StringJoiner(",","[","]"),people=new StringJoiner(",","[","]"),heat=new StringJoiner(",","{","}");
         for(Map.Entry<Integer,int[]> row:metrics.entrySet()) {
             int[] n=row.getValue();

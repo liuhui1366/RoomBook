@@ -1,8 +1,10 @@
 /out/
 /data/
 /derby.log
+/platform/derby.log
 /target/
 /platform/target/
 /.build/
 /.env
 /dependency-download.log
+/replay_pid*.log

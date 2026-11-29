@@ -129,6 +129,22 @@ class Database {
                         "(SELECT 1 FROM admin_log a WHERE a.operation='deny' AND a.target=bookings.id)");
                 update(c,"INSERT INTO schema_history(version) VALUES (5)");
             }
+            if (!hasTable(c,"ROOM_WAITLIST")) {
+                update(c,"CREATE TABLE room_waitlist(id VARCHAR(36) PRIMARY KEY,owner_name VARCHAR(40) NOT NULL REFERENCES accounts(username),"+
+                        "booked_day DATE NOT NULL,first_min INT NOT NULL,last_min INT NOT NULL,people INT NOT NULL,needs VARCHAR(120) NOT NULL,"+
+                        "target_room INT NOT NULL,state VARCHAR(12) NOT NULL,matched_room INT,booking_id VARCHAR(36),"+
+                        "UNIQUE(owner_name,booked_day,first_min,last_min,people,needs,target_room))");
+                update(c,"CREATE INDEX waitlist_pending ON room_waitlist(state,booked_day)");
+                update(c,"ALTER TABLE notices ADD COLUMN waitlist_id VARCHAR(36)");
+                update(c,"INSERT INTO schema_history(version) VALUES (6)");
+            }
+            if (!hasTable(c,"ASSISTANT_RECEIPTS")) {
+                update(c,"CREATE TABLE assistant_receipts(draft_id VARCHAR(36) PRIMARY KEY,owner_name VARCHAR(40) NOT NULL REFERENCES accounts(username),"+
+                        "booking_id VARCHAR(36) NOT NULL UNIQUE REFERENCES bookings(id),room INT NOT NULL,booked_day DATE NOT NULL,"+
+                        "preferred_start VARCHAR(5) NOT NULL,chosen_start VARCHAR(5) NOT NULL,duration_min INT NOT NULL,"+
+                        "attendees INT NOT NULL,equipment VARCHAR(120) NOT NULL)");
+                update(c,"INSERT INTO schema_history(version) VALUES (7)");
+            }
             return null;
         });
     }

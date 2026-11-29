@@ -1,0 +1,47 @@
+name: roombook-demo
+services:
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_DATABASE: roombook
+      MYSQL_USER: roombook
+      MYSQL_PASSWORD: demo-local-only
+      MYSQL_RANDOM_ROOT_PASSWORD: "yes"
+    volumes:
+      - bookings:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysql", "-h", "127.0.0.1", "-uroombook", "-pdemo-local-only", "roombook", "-e", "SELECT 1"]
+      interval: 3s
+      timeout: 3s
+      retries: 50
+  model-fixture:
+    image: python:3.12-alpine
+    volumes:
+      - ./demo:/demo:ro
+    command: ["python", "/demo/model_fixture.py"]
+  app:
+    build: .
+    depends_on:
+      mysql:
+        condition: service_healthy
+      model-fixture:
+        condition: service_started
+    environment:
+      SERVER_ADDRESS: 0.0.0.0
+      ROOMBOOK_MYSQL_URL: jdbc:mysql://mysql:3306/roombook?allowPublicKeyRetrieval=true&useSSL=false
+      ROOMBOOK_MYSQL_USER: roombook
+      ROOMBOOK_MYSQL_PASSWORD: demo-local-only
+      ROOMBOOK_AI_ENDPOINT: http://model-fixture:8000/v1/chat/completions
+      ROOMBOOK_AI_MODEL: demo-fixture
+      DASHSCOPE_API_KEY: demo-fixture
+    ports:
+      - "127.0.0.1:${ROOMBOOK_DEMO_PORT:-18080}:8080"
+  demo:
+    image: python:3.12-alpine
+    profiles: [demo]
+    depends_on: [app]
+    volumes:
+      - ./demo:/demo:ro
+    command: ["python", "/demo/booking.py", "http://app:8080"]
+volumes:
+  bookings:

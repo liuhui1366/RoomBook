@@ -23,8 +23,9 @@ public class Server {
         for(String[] row:rows) {
             StringJoiner item=new StringJoiner(",","{","}");
             for(int i=0;i<keys.length;i++) {
+                if(row[i]==null) { item.add(q(keys[i])+":null"); continue; }
                 String key=keys[i], value=q(row[i]);
-                if (Arrays.asList("roomId","capacity","room","attendees","startMinute","endMinute").contains(key)) value=Integer.toString(Integer.parseInt(row[i]));
+                if (Arrays.asList("roomId","capacity","room","targetRoom","matchedRoom","attendees","startMinute","endMinute").contains(key)) value=Integer.toString(Integer.parseInt(row[i]));
                 if ((key.equals("enabled") || key.equals("approval"))) value="1".equals(row[i])?"true":"false";
                 item.add(q(key.equals("roomId")?"id":key)+":"+value);
             }
@@ -55,7 +56,7 @@ public class Server {
     }
     private static BookingStore.Window window(Map<String,String> form) {
         return new BookingStore.Window(LocalDate.parse(field(form,"date")),
-                minute(field(form,"start")), minute(field(form,"end")));
+                minute(field(form,"start")), "24:00".equals(field(form,"end"))?1440:minute(field(form,"end")));
     }
 
     private static Map<String,String> form(String type,InputStream input) throws IOException {
@@ -96,7 +97,9 @@ public class Server {
             case "/maintenance":
                 return array(db.maintenance(LocalDate.parse(field(p,"date"))),"id","room","start","end","reason");
             case "/notifications":
-                return array(db.query("SELECT id,booking,kind,body,created FROM notices WHERE recipient=? ORDER BY created DESC FETCH FIRST 100 ROWS ONLY",user.name),"id","booking","kind","message","created");
+                return array(db.query("SELECT id,booking,kind,body,created,waitlist_id FROM notices WHERE recipient=? ORDER BY created DESC FETCH FIRST 100 ROWS ONLY",user.name),"id","booking","kind","message","created","waitlistId");
+            case "/waitlist":
+                return array(db.waitlist.mine(user),"id","date","startMinute","endMinute","attendees","equipment","targetRoom","state","matchedRoom","roomName","bookingId");
             case "/admin/dead-letters":
                 return array(db.query("SELECT id,recipient,kind,body FROM notices WHERE state='DEAD' ORDER BY created"),"id","recipient","kind","message");
             case "/admin/reports/usage":
@@ -129,6 +132,17 @@ public class Server {
             case "/cancel":
                 db.cancel(user,field(p,"id"),p.get("reason"));
                 return new Response(200,"{\"cancelled\":true}");
+            case "/waitlist":
+                String subscription=db.waitlist.subscribe(user,window(p),Integer.parseInt(field(p,"attendees")),p.getOrDefault("equipment",""),
+                        Integer.parseInt(p.getOrDefault("room","0")));
+                return new Response(200,"{\"id\":"+q(subscription)+"}");
+            case "/waitlist/cancel":
+                db.waitlist.remove(user,field(p,"id"));
+                return new Response(200,"true");
+            case "/waitlist/confirm":
+                String booked=db.waitlist.confirm(user,field(p,"id"),Integer.parseInt(field(p,"room")));
+                if(booked==null) throw new Problem(409,"WAITLIST_REARMED","该房间已不可用，已继续为你候补");
+                return new Response(200,"{\"id\":"+q(booked)+"}");
             case "/reschedule":
                 String scope=p.getOrDefault("scope","THIS");
                 if(!scope.equals("THIS") && !scope.equals("THIS_AND_FUTURE")) throw new Problem(400,"Invalid series scope");
@@ -187,8 +201,8 @@ public class Server {
         if(!value.equals("true") && !value.equals("false")) throw new Problem(400,"Expected a boolean");
         return Boolean.parseBoolean(value);
     }
-    static final Set<String> READ = new HashSet<>(Arrays.asList("/rooms","/availability","/bookings","/my-bookings","/maintenance","/admin/audit","/notifications","/admin/dead-letters","/admin/reports/usage"));
-    static final Set<String> WRITE = new HashSet<>(Arrays.asList("/register","/login","/logout","/bookings","/reschedule","/cancel",
+    static final Set<String> READ = new HashSet<>(Arrays.asList("/rooms","/availability","/bookings","/my-bookings","/maintenance","/admin/audit","/notifications","/admin/dead-letters","/admin/reports/usage","/waitlist"));
+    static final Set<String> WRITE = new HashSet<>(Arrays.asList("/register","/login","/logout","/bookings","/reschedule","/cancel","/waitlist","/waitlist/cancel","/waitlist/confirm",
             "/bookings/recurring","/checkin","/admin/decision","/admin/calendar","/admin/rooms","/admin/rooms/delete","/profile/email","/admin/dead-letters/replay","/admin/room-status","/admin/maintenance","/admin/maintenance/remove"));
 
     static final class HttpReply {

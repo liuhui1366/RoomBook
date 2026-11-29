@@ -6,6 +6,7 @@ import java.util.*;
 
 public final class BookingStore extends RoomCatalog {
     static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
+    final Waitlist waitlist = new Waitlist(this);
     BookingStore(String url) throws SQLException { this(url,Clock.system(ZONE)); }
     BookingStore(String url,Clock clock) throws SQLException { super(url,clock.withZone(ZONE)); migrate(); }
 
@@ -81,7 +82,7 @@ public final class BookingStore extends RoomCatalog {
         }
     }
 
-    private static void lockQuotaOwner(Connection c,String owner) throws SQLException {
+    static void lockQuotaOwner(Connection c,String owner) throws SQLException {
         update(c,"UPDATE accounts SET is_admin=is_admin WHERE username=?",owner);
     }
 
@@ -104,33 +105,35 @@ public final class BookingStore extends RoomCatalog {
         return "PENDING_APPROVAL";
     }
     List<String[]> recurring(Accounts.User user,int room,Window w,String rawNeeds,int attendees,int weeks) throws SQLException {
+        return transaction(c -> createBookings(c,user,room,w,rawNeeds,attendees,weeks));
+    }
+
+    List<String[]> createBookings(Connection c,Accounts.User user,int room,Window w,String rawNeeds,int attendees,int weeks) throws SQLException {
         String needs=equipment(rawNeeds);
         if(attendees<1) throw new Problem(400,"INVALID_ATTENDEES","attendees must be positive");
         if(weeks<1 || weeks>5) throw new Problem(400,"Invalid weekly occurrence count");
         String series=weeks==1?null:UUID.randomUUID().toString();
-        return transaction(c -> {
-            List<String[]> ids=new ArrayList<>();
-            lockQuotaOwner(c,user.name);
-            for(int i=0;i<weeks;i++) {
-                Window day=new Window(w.date.toLocalDate().plusWeeks(i),w.start,w.end);
-                validateBooking(day);
-                checkDailyQuota(c,user.name,day.date,1);
-                long suspended=Long.parseLong(rows(c,"SELECT suspended_until FROM accounts WHERE username=?",user.name).get(0)[0]);
-                if(suspended>clock.millis()) throw new Problem(403,"BOOKING_SUSPENDED","Bookings suspended for repeated no-shows");
-                if(i==0) lockRoom(c,room);
-                checkRoom(c,room,day,needs,attendees);
-                String id=UUID.randomUUID().toString();
-                String status=initialStatus(c,room,day);
-                update(c,"INSERT INTO bookings (id,room,booked_day,first_min,last_min,holder,owner_name,needs,attendees,status,series_id,checkin_required) VALUES (?,?,?,?,?,?,?,?,?,?,?,1)",
-                    id,room,day.date,day.start,day.end,user.name,user.name,needs,attendees,status,series);
-                try { reserveSlots(c,id,room,day); }
-                catch(Problem e) { throw new Problem(e.status,e.code,"Room "+room+" is occupied on "+day.date+" at "+Server.time(Integer.toString(day.start))); }
-                audit(c,user,"create-booking",id,status);
-                notice(c,user.name,id,"BOOKED","Booking "+status+" on "+day.date);
-                ids.add(new String[]{id,day.date.toString()});
-            }
-            return ids;
-        });
+        List<String[]> ids=new ArrayList<>();
+        lockQuotaOwner(c,user.name);
+        for(int i=0;i<weeks;i++) {
+            Window day=new Window(w.date.toLocalDate().plusWeeks(i),w.start,w.end);
+            validateBooking(day);
+            checkDailyQuota(c,user.name,day.date,1);
+            long suspended=Long.parseLong(rows(c,"SELECT suspended_until FROM accounts WHERE username=?",user.name).get(0)[0]);
+            if(suspended>clock.millis()) throw new Problem(403,"BOOKING_SUSPENDED","Bookings suspended for repeated no-shows");
+            if(i==0) lockRoom(c,room);
+            checkRoom(c,room,day,needs,attendees);
+            String id=UUID.randomUUID().toString();
+            String status=initialStatus(c,room,day);
+            update(c,"INSERT INTO bookings (id,room,booked_day,first_min,last_min,holder,owner_name,needs,attendees,status,series_id,checkin_required) VALUES (?,?,?,?,?,?,?,?,?,?,?,1)",
+                id,room,day.date,day.start,day.end,user.name,user.name,needs,attendees,status,series);
+            try { reserveSlots(c,id,room,day); }
+            catch(Problem e) { throw new Problem(e.status,e.code,"Room "+room+" is occupied on "+day.date+" at "+Server.time(Integer.toString(day.start))); }
+            audit(c,user,"create-booking",id,status);
+            notice(c,user.name,id,"BOOKED","Booking "+status+" on "+day.date);
+            ids.add(new String[]{id,day.date.toString()});
+        }
+        return ids;
     }
 
     static void notice(Connection c,String owner,String booking,String type,String message) throws SQLException {
@@ -365,6 +368,7 @@ public final class BookingStore extends RoomCatalog {
     void tick() throws SQLException {
         LocalDateTime now = LocalDateTime.now(clock);
         for (String[] row : scanCandidates(now.toLocalDate())) applyScan(new ScanEntry(row),now);
+        waitlist.scan();
     }
 
     // A reschedule can preserve CONFIRMED. Match the entire time window before applying its consequences.

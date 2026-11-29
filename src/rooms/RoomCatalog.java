@@ -125,6 +125,11 @@ class RoomCatalog extends Database {
     }
 
     static List<String[]> search(Connection c, BookingStore.Window w,int people,String needs,Integer room,boolean checkSlots) throws SQLException {
+        return search(c,w,people,needs,room,checkSlots,false);
+    }
+
+    static List<String[]> search(Connection c, BookingStore.Window w,int people,String needs,Integer room,boolean checkSlots,
+                                 boolean approvalWindowClosed) throws SQLException {
         StringBuilder sql=new StringBuilder("SELECT r.id,r.label,r.capacity,r.equipment FROM rooms r WHERE r.deleted=0 AND r.enabled=1 AND r.capacity>=? ")
                 .append("AND (EXISTS (SELECT 1 FROM day_override d WHERE d.room=r.id AND d.booked_day=? AND d.opens<=? AND d.closes>=?) OR (")
                 .append("NOT EXISTS (SELECT 1 FROM day_override d WHERE d.room=r.id AND d.booked_day=?) AND NOT EXISTS (SELECT 1 FROM holidays g WHERE g.booked_day=?) ")
@@ -136,6 +141,7 @@ class RoomCatalog extends Database {
             args.add(weekday);
         }
         sql.append("))) ");
+        if(approvalWindowClosed) sql.append(" AND r.approval=0");
         if(room!=null) { sql.append(" AND r.id=?"); args.add(room); }
         for(String item:needs.split(",")) if(!item.isEmpty()) {
             sql.append(" AND (',' || r.equipment || ',') LIKE ?"); args.add("%,"+item+",%");

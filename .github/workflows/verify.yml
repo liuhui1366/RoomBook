@@ -6,6 +6,17 @@ permissions:
   contents: read
 
 jobs:
+  assistant-demo:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker compose run --build --rm demo
+      - if: failure()
+        run: docker compose logs app model-fixture
+      - if: always()
+        run: docker compose down -v
+
   verify:
     runs-on: ubuntu-latest
     steps:

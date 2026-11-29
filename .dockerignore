@@ -1,0 +1,8 @@
+**
+!src/
+!src/**
+!platform/
+!platform/pom.xml
+!platform/src/
+!platform/src/main/
+!platform/src/main/**

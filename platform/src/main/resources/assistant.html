@@ -1,0 +1,217 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RoomBook · 预约助手</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#eef3f1;color:#18332c;font:16px/1.6 "Segoe UI","Microsoft YaHei",sans-serif}
+main{max-width:720px;margin:6vh auto;padding:24px}h1{margin:0 0 24px;font-size:32px}
+section{background:white;border:1px solid #d6e1dc;border-radius:14px;padding:24px;margin-bottom:18px}
+form{display:grid;gap:12px}label{display:grid;gap:4px}input,textarea,button{font:inherit;border-radius:7px;padding:9px 12px}
+input,textarea{border:1px solid #9caea5;width:100%}button{background:#195642;color:white;border:0;cursor:pointer}button:disabled{opacity:.55}
+#turns p{overflow-wrap:anywhere;white-space:pre-wrap}#rooms{display:grid;gap:8px;margin:12px 0}#status{color:#7d331a}
+nav{margin-bottom:12px}a{color:#195642}table{width:100%;border-collapse:collapse;margin:12px 0;font-variant-numeric:tabular-nums}
+th,td{padding:6px 9px;text-align:left;border-bottom:1px solid #d6e1dc}#turns{overflow-x:auto}
+#subscriptions article{padding:10px 0;border-bottom:1px solid #d6e1dc}#subscriptions button{margin:0 8px 6px 0}
+#manual{margin:12px 0}#manual form{margin:12px 0}#manual select{font:inherit;padding:8px}
+</style>
+<main><nav><a id="switch" href="/assistant/reports">管理员报表问答</a></nav><h1>RoomBook 预约助手</h1>
+<section id="signin"><form id="auth"><label>员工账号<input name="username" autocomplete="username" required></label>
+<label>密码<input name="password" type="password" autocomplete="current-password" required></label><button>登录</button></form></section>
+<section id="assistant" hidden><div id="turns" aria-live="polite"></div><div id="retries"></div><div id="rooms"></div>
+<form id="chat"><label>会议需求<textarea name="message" maxlength="1000" rows="3" required placeholder="明天下午找一间带投影的会议室，6 个人，开一小时。"></textarea></label>
+<button>发送</button><button type="button" id="restart" hidden>新报表对话</button></form></section>
+<section id="waitPanel" hidden><h2>我的候补</h2><div id="subscriptions" aria-live="polite"></div>
+<button id="refreshWait" type="button">刷新候补</button>
+<details id="manual"><summary>手动添加候补</summary><form id="waitForm">
+<label>会议室<select name="room"><option value="0">任意符合条件的会议室</option></select></label>
+<label>日期<input type="date" name="date" required></label><label>开始时间<input type="time" name="start" step="1800" required></label>
+<label>时长（分钟）<input type="number" name="duration" min="30" max="240" step="30" value="60" required></label>
+<label>人数<input type="number" name="attendees" min="1" required></label>
+<label>必需设备（可多选）<select name="equipment" multiple size="3"><option value="projector">投影仪</option><option value="whiteboard">白板</option><option value="camera">摄像头</option></select></label>
+<button>订阅空位提醒</button></form></details>
+<details><summary>最近候补提醒</summary><ul id="waitNotices"></ul></details></section>
+<p id="status" role="status"></p></main>
+<script>
+const el=id=>document.getElementById(id);
+let token="",draft=null;
+let recoveryKey="";
+const reporting=location.pathname==="/assistant/reports";
+if(reporting){
+  document.title="RoomBook · 管理员报表问答";
+  document.querySelector("h1").textContent="管理员报表问答";
+  el("switch").href="/assistant";el("switch").textContent="预约助手";
+  el("auth").elements.username.labels[0].firstChild.textContent="管理员账号";
+  const field=el("chat").elements.message;
+  field.labels[0].firstChild.textContent="报表问题";
+  field.placeholder="上周哪间会议室的使用率最高？";
+  el("restart").hidden=false;
+  el("restart").onclick=()=>{draft=null;el("turns").replaceChildren();el("status").textContent="";field.focus();};
+}
+const equipment={projector:"投影仪",camera:"摄像头",whiteboard:"白板"};
+function line(value){const p=document.createElement("p");p.textContent=value;el("turns").append(p);}
+async function post(path,body,isForm=false){
+  const headers={"Content-Type":isForm?"application/x-www-form-urlencoded":"application/json"};
+  if(token)headers.Authorization="Bearer "+token;
+  const session=token;
+  const response=await fetch("/api/"+path,{method:body===undefined?"GET":"POST",headers,body:isForm?body:JSON.stringify(body)});
+  const result=await response.json();
+  if(!response.ok && !(result.code==="ROOM_UNAVAILABLE" && result.data)){
+    if(result.code==="DRAFT_NOT_FOUND"){draft=null;el("rooms").replaceChildren();}
+    if(result.code==="CONVERSATION_EXPIRED")draft=null;
+    if(reporting && response.status===403){
+      token="";draft=null;el("turns").replaceChildren();el("signin").hidden=false;el("assistant").hidden=true;
+      throw Error("报表仅对管理员开放，请使用管理员账号登录。");
+    }
+    if(response.status===401 && session===token){token="";draft=null;el("rooms").replaceChildren();el("turns").replaceChildren();el("subscriptions").replaceChildren();el("waitNotices").replaceChildren();el("waitPanel").hidden=true;el("signin").hidden=false;el("assistant").hidden=true;}
+    throw Object.assign(Error(result.message||"请求失败"),{status:response.status});
+  }
+  return result.data;
+}
+async function submit(action){
+  el("status").textContent="正在处理…";
+  document.querySelectorAll("button").forEach(b=>b.disabled=true);
+  try{await action();el("status").textContent="";}catch(e){el("status").textContent=e.message;}
+  finally{document.querySelectorAll("button").forEach(b=>b.disabled=false);}
+}
+el("auth").onsubmit=e=>{e.preventDefault();submit(async()=>{
+  const data=await post("login",new URLSearchParams(new FormData(el("auth"))),true);
+  recoveryKey="roombook.confirm."+el("auth").elements.username.value.toLowerCase();
+  token=data.token;el("auth").reset();el("signin").hidden=true;el("assistant").hidden=false;
+  if(!reporting){
+    showRetries();
+    el("waitPanel").hidden=false;
+    const select=el("waitForm").elements.room;
+    select.length=1;
+    for(const r of await post("rooms")) select.add(new Option(r.name,r.id));
+    await refreshWait();
+  }
+});};
+function clockTime(minute){return [Math.floor(minute/60),minute%60].map(n=>String(n).padStart(2,"0")).join(":");}
+function endTime(start,duration){
+  const [h,m]=start.split(":").map(Number),end=h*60+m+Number(duration);
+  if(end>1440)throw Error("会议须在当天结束");
+  return clockTime(end);
+}
+async function subscribe(values){
+  await post("waitlist",new URLSearchParams(values),true);
+  await refreshWait();line("已订阅 "+values.date+" "+values.start+"–"+values.end+" 的空位提醒。");
+}
+el("waitForm").onsubmit=e=>{e.preventDefault();submit(async()=>{
+  const f=new FormData(el("waitForm"));
+  await subscribe({room:f.get("room"),date:f.get("date"),start:f.get("start"),end:endTime(f.get("start"),f.get("duration")),
+    attendees:f.get("attendees"),equipment:f.getAll("equipment").join(",")});
+  el("manual").open=false;
+});};
+function actionButton(parent,title,action){
+  const b=document.createElement("button");b.type="button";b.textContent=title;b.onclick=()=>submit(action);parent.append(b);
+}
+let generation=0;
+async function refreshWait(){
+  const current=++generation,session=token;
+  const [rows,notices]=await Promise.all([post("waitlist"),post("notifications")]);
+  if(current!==generation || session!==token)return;
+  const list=el("subscriptions");list.replaceChildren();
+  if(!rows.length)list.textContent="暂无候补";
+  for(const r of rows){
+    const card=document.createElement("article"),p=document.createElement("p");
+    const target=Number(r.targetRoom)?el("waitForm").elements.room.querySelector('option[value="'+Number(r.targetRoom)+'"]')?.textContent:"任意会议室";
+    p.textContent=[r.date+" "+clockTime(r.startMinute)+"–"+clockTime(r.endMinute),r.roomName||target||"指定会议室",r.attendees+" 人",
+      ...r.equipment.split(",").filter(Boolean).map(x=>equipment[x]||x),({WAITING:"候补中",NOTIFIED:"有空位，请确认",BOOKED:"已提交预约"})[r.state]].join(" · ");
+    card.append(p);
+    if(r.state==="NOTIFIED")actionButton(card,"确认预约",async()=>{
+      try{const data=await post("waitlist/confirm",new URLSearchParams({id:r.id,room:r.matchedRoom}),true);line("预约已提交，编号 "+data.id);}
+      finally{await refreshWait();}
+    });
+    if(r.state==="BOOKED"){const receipt=document.createElement("p");receipt.textContent="预约编号 "+r.bookingId;card.append(receipt);}
+    actionButton(card,r.state==="BOOKED"?"移除候补记录":"取消候补",async()=>{
+      await post("waitlist/cancel",new URLSearchParams({id:r.id}),true);await refreshWait();
+    });
+    list.append(card);
+  }
+  const inbox=el("waitNotices");inbox.replaceChildren();
+  for(const n of notices.filter(x=>x.kind==="WAITLIST_AVAILABLE")){
+    const li=document.createElement("li");li.textContent=n.message;inbox.append(li);
+  }
+  if(!inbox.children.length){const li=document.createElement("li");li.textContent="暂无提醒";inbox.append(li);}
+}
+el("refreshWait").onclick=()=>submit(refreshWait);
+setInterval(()=>{if(token && !reporting && !document.hidden && !el("refreshWait").disabled)refreshWait().catch(e=>el("status").textContent=e.message);},15000);
+function pendingConfirmations(){return JSON.parse(sessionStorage.getItem(recoveryKey)||"{}");}
+function showRetries(){
+  const box=el("retries");box.replaceChildren();
+  for(const {request,label} of Object.values(pendingConfirmations()))
+    actionButton(box,"重试上次确认 · "+label,()=>confirmChoice(request,label));
+}
+async function confirmChoice(request,label){
+  const key=recoveryKey,pending=pendingConfirmations(),previous=pending[request.draftId];
+  if(previous && (previous.request.room!==request.room || previous.request.start!==request.start))
+    throw Error("上次确认的结果尚未收到，请先重试原方案。");
+  pending[request.draftId]={request,label};
+  sessionStorage.setItem(key,JSON.stringify(pending));
+  const clear=()=>{
+    const records=JSON.parse(sessionStorage.getItem(key)||"{}");
+    delete records[request.draftId];sessionStorage.setItem(key,JSON.stringify(records));
+    if(key===recoveryKey)showRetries();
+  };
+  try{
+    const result=await post("assistant/confirm",request);
+    clear();render(result);
+  }catch(e){
+    if([400,403,404,409].includes(e.status))clear();
+    else if(key===recoveryKey)showRetries();
+    throw e;
+  }
+}
+function render(data){
+  el("rooms").replaceChildren();draft=data.state==="BOOKED"?null:data.draftId;
+  line(data.message+(data.bookingId?" 编号 "+data.bookingId:""));
+  const c=data.criteria;
+  if(c.date && c.start && c.durationMinutes && c.people && data.state!=="BOOKED"){
+    line([c.date+" "+c.start,c.durationMinutes+" 分钟",c.people+" 人",...c.equipment.map(x=>equipment[x]||x)].join(" · "));
+  }
+  for(const room of data.rooms){
+    const b=document.createElement("button");
+    b.textContent="确认预约 "+room.name+" · 可容纳 "+room.capacity+" 人";
+    b.onclick=()=>submit(()=>confirmChoice({draftId:data.draftId,room:room.id},room.name+" "+c.date+" "+c.start));
+    el("rooms").append(b);
+  }
+  for(const option of data.alternatives){
+    const {room,start,end,shiftMinutes}=option;
+    const b=document.createElement("button");
+    const shift=(shiftMinutes>0?"推迟 ":"提前 ")+Math.abs(shiftMinutes)+" 分钟";
+    b.textContent="确认 "+room.name+" · "+start+"–"+end+"（"+shift+"） · "+room.capacity+" 人 · "
+      +room.equipment.split(",").filter(Boolean).map(x=>equipment[x]||x).join("、");
+    b.onclick=()=>submit(()=>confirmChoice({draftId:data.draftId,room:room.id,start},room.name+" "+c.date+" "+start));
+    el("rooms").append(b);
+  }
+  if(data.state==="EMPTY" || data.state==="ALTERNATIVES")actionButton(el("rooms"),"候补原时段",()=>
+    subscribe({date:c.date,start:c.start,end:endTime(c.start,c.durationMinutes),attendees:c.people,equipment:c.equipment.join(",")}));
+}
+function table(headers,rows){
+  const t=document.createElement("table"),head=t.createTHead().insertRow(),body=t.createTBody();
+  for(const name of headers){const th=document.createElement("th");th.scope="col";th.textContent=name;head.append(th);}
+  for(const values of rows){const tr=body.insertRow();for(const value of values)tr.insertCell().textContent=value;}
+  el("turns").append(t);
+}
+function renderReport(data){
+  const {query,answer}=data;draft=data.conversationId;
+  line(answer.message);
+  if(answer.rooms.length){
+    const comparing=query.operation==="compare";
+    table(["期间","会议室","已订分钟","可用分钟","使用率"],answer.rooms.map((r,i)=>[
+      (comparing?(i===0?"基期 ":"目标期 "):"")+r.from+" 至 "+r.to,r.roomName+" #"+r.roomId,
+      r.bookedMinutes,r.availableMinutes,r.utilizationPercent===null?"无可用时段":r.utilizationPercent.toFixed(2)+"%"]));
+  }
+  if(query.operation==="peak" && query.from && query.to)line("统计期间 "+query.from+" 至 "+query.to);
+  if(answer.peaks.length)table(["星期","时段","累计占用（房间半小时）"],answer.peaks.map(p=>[
+    "周"+"一二三四五六日"[p.weekday-1],p.start?p.start+" 起的半小时":"全天",p.occupiedHalfHours]));
+  if(answer.noCapacity.length)line("该期间无可用时段，未参与排名的房间编号："+answer.noCapacity.join("、"));
+}
+el("chat").onsubmit=e=>{e.preventDefault();const input=el("chat").elements.message;const message=input.value.trim();if(!message)return;
+  submit(async()=>{
+    const data=reporting?await post("admin/assistant/reports",{conversationId:draft,message}):
+      await post("assistant/messages",{draftId:draft,message});
+    line("我："+message);if(reporting)renderReport(data);else render(data);input.value="";
+  });
+};
+</script></html>

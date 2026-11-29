@@ -1,0 +1,2 @@
+# Evaluation reports identify the exact corpus bytes across Windows and Linux.
+platform/src/test/resources/ai-eval/*.jsonl text eol=lf

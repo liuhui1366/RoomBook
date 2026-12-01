@@ -3,7 +3,7 @@ package rooms;
 import java.security.*;
 import java.sql.*;
 import java.util.*;
-import java.util.concurrent.ConcurrentHashMap;
+import java.nio.charset.StandardCharsets;
 import javax.crypto.SecretKeyFactory;
 import javax.crypto.spec.PBEKeySpec;
 
@@ -15,15 +15,8 @@ class Accounts {
         void requireAdmin() { if (!admin) throw new Problem(403, "Administrator required"); }
     }
 
-    private static final class Session {
-        final User user;
-        final long expires = System.currentTimeMillis() + 8 * 3600_000L;
-        Session(User user) { this.user = user; }
-    }
-
     private final Database db;
     private final SecureRandom random = new SecureRandom();
-    private final Map<String, Session> sessions = new ConcurrentHashMap<>();
     private final java.time.Clock clock;
     private final Map<String,Deque<Long>> attempts = new HashMap<>();
     Accounts(Database db) { this(db,java.time.Clock.systemUTC()); }
@@ -49,8 +42,10 @@ class Accounts {
     }
 
     void bootstrap(String password) throws SQLException {
-        if (password != null && !password.isEmpty() && db.query("SELECT username FROM accounts WHERE username='admin'").isEmpty())
-            create("admin",password,true);
+        if (password != null && !password.isEmpty() && db.query("SELECT username FROM accounts WHERE username='admin'").isEmpty()) {
+            try { create("admin",password,true); }
+            catch (Problem e) { if (e.status!=409) throw e; } // Another instance initialized it first.
+        }
     }
 
     void register(String raw, String password) throws SQLException {
@@ -76,10 +71,13 @@ class Accounts {
         long now=clock.millis();
         limitIp(ip,now);
         String name=username(raw);
+        byte[] token = new byte[32];
+        random.nextBytes(token);
+        String value = Base64.getUrlEncoder().withoutPadding().encodeToString(token);
         // Serialize attempts for one account; failures and their audit record commit together.
         String outcome=db.transaction(c -> {
             Database.update(c,"UPDATE accounts SET is_admin=is_admin WHERE username=?",name);
-            List<String[]> records=Database.rows(c,"SELECT salt,verifier,is_admin FROM accounts WHERE username=?",name);
+            List<String[]> records=Database.rows(c,"SELECT salt,verifier FROM accounts WHERE username=?",name);
             List<String[]> guard=Database.rows(c,"SELECT failures,locked_until FROM login_guard WHERE username=?",name);
             long until=guard.isEmpty()?0:Long.parseLong(guard.get(0)[1]);
             if(until>now) return Long.toString((until-now+999)/1000);
@@ -87,7 +85,11 @@ class Accounts {
                 String[] record=records.get(0);
                 if(MessageDigest.isEqual(Base64.getDecoder().decode(record[1]),hash(password,Base64.getDecoder().decode(record[0])))) {
                     Database.update(c,"DELETE FROM login_guard WHERE username=?",name);
-                    return "1".equals(record[2])?"ADMIN":"EMPLOYEE";
+                    long issued=clock.millis();
+                    Database.update(c,"DELETE FROM login_sessions WHERE expires_at<=?",issued);
+                    Database.update(c,"INSERT INTO login_sessions(token_hash,owner_name,expires_at) VALUES (?,?,?)",
+                            tokenHash(value),name,issued+8*3600_000L);
+                    return "OK";
                 }
             }
             int failures=guard.isEmpty() || until>0?1:Integer.parseInt(guard.get(0)[0])+1;
@@ -100,22 +102,25 @@ class Accounts {
             return "DENIED";
         });
         if(outcome.equals("DENIED")) throw new Problem(401,"Invalid credentials");
-        if(!outcome.equals("ADMIN") && !outcome.equals("EMPLOYEE"))
+        if(!outcome.equals("OK"))
             throw new Problem(429,"ACCOUNT_LOCKED","Account locked for "+outcome+" seconds");
-        sessions.values().removeIf(session -> session.expires <= System.currentTimeMillis());
-        byte[] token = new byte[32];
-        random.nextBytes(token);
-        String value = Base64.getUrlEncoder().withoutPadding().encodeToString(token);
-        saveSession(value,new User(name,outcome.equals("ADMIN")));
         return value;
     }
 
-    void saveSession(String token,User user) { sessions.put(token,new Session(user)); }
-    User authenticate(String token) {
-        Session session = sessions.get(token);
-        if (session == null || session.expires <= System.currentTimeMillis()) throw new Problem(401,"Login required");
-        return session.user;
+    private static String tokenHash(String token) {
+        try {
+            return Base64.getEncoder().encodeToString(MessageDigest.getInstance("SHA-256").digest(token.getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException e) { throw new IllegalStateException(e); }
+    }
+    User authenticate(String token) throws SQLException {
+        if (token==null || token.length()!=43) throw new Problem(401,"Login required");
+        List<String[]> rows=db.query("SELECT a.username,a.is_admin FROM login_sessions s JOIN accounts a ON a.username=s.owner_name "+
+                "WHERE s.token_hash=? AND s.expires_at>?",tokenHash(token),clock.millis());
+        if (rows.isEmpty()) throw new Problem(401,"Login required");
+        return new User(rows.get(0)[0],"1".equals(rows.get(0)[1]));
     }
 
-    void logout(String token) { sessions.remove(token); }
+    void logout(String token) throws SQLException {
+        try (Connection c=db.open()) { Database.update(c,"DELETE FROM login_sessions WHERE token_hash=?",tokenHash(token)); }
+    }
 }

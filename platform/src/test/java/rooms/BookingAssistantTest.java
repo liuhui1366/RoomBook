@@ -6,11 +6,15 @@ import java.net.*;
 import java.sql.*;
 import java.time.*;
 import java.util.*;
+import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.*;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import static org.assertj.core.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
@@ -21,6 +25,7 @@ class BookingAssistantTest {
     String arguments="{}", function="searchAvailableRooms";
     BookingStore store;
     MockMvc api;
+    final Map<String,String> tokens=new HashMap<>();
     static final String DAY="2030-06-04";
 
     @BeforeEach void setup() throws Exception {
@@ -36,11 +41,12 @@ class BookingAssistantTest {
         store=new BookingStore("jdbc:derby:memory:ai"+UUID.randomUUID()+";create=true",
                 Clock.fixed(Instant.parse("2030-06-03T02:00:00Z"),BookingStore.ZONE));
         var accounts=new Accounts(store);
-        accounts.saveSession("admin1",new Accounts.User("admin1",true));
-        accounts.saveSession("admin2",new Accounts.User("admin2",true));
-        for(String name:List.of("alice","bobby")){
+        for(String name:List.of("alice","bobby","admin1","admin2")){
             accounts.register(name,"test-password");
-            accounts.saveSession(name,new Accounts.User(name,false));
+            if(name.startsWith("admin")) {
+                try(var c=store.open()) { Database.update(c,"UPDATE accounts SET is_admin=1 WHERE username=?",name); }
+            }
+            tokens.put(name,accounts.login(name,"test-password","local"));
         }
         var model=new BookingLanguageModel(json,URI.create("http://127.0.0.1:"+provider.getAddress().getPort()),"fake","test-model");
         api=MockMvcBuilders.standaloneSetup(new AssistantController(new BookingAssistant(store,model),accounts,
@@ -54,7 +60,7 @@ class BookingAssistantTest {
         body.put("message",question);
         if(id!=null) body.put("conversationId",id);
         var req=post("/api/admin/assistant/reports").contentType("application/json").content(json.writeValueAsBytes(body));
-        if(token!=null) req.header("Authorization","Bearer "+token);
+        if(token!=null) req.header("Authorization","Bearer "+tokens.getOrDefault(token,token));
         var response=api.perform(req).andExpect(status().is(expected)).andReturn().getResponse();
         return json.readTree(response.getContentAsByteArray()).path("data");
     }
@@ -121,9 +127,16 @@ class BookingAssistantTest {
     }
     JsonNode postJson(String path,String token,Map<String,?> body,int expected) throws Exception {
         var req=post("/api/assistant/"+path).contentType("application/json").content(json.writeValueAsBytes(body));
-        if(token!=null) req.header("Authorization","Bearer "+token);
+        if(token!=null) req.header("Authorization","Bearer "+tokens.getOrDefault(token,token));
         String result=api.perform(req).andExpect(status().is(expected)).andReturn().getResponse().getContentAsString(java.nio.charset.StandardCharsets.UTF_8);
         return json.readTree(result);
+    }
+    JsonNode getDraft(String path,String name,int expected) throws Exception {
+        var req=get("/api/assistant/drafts"+path);
+        if(name!=null)req.header("Authorization","Bearer "+tokens.get(name));
+        var response=api.perform(req).andExpect(status().is(expected))
+                .andExpect(header().string("Cache-Control","no-store")).andReturn().getResponse();
+        return json.readTree(response.getContentAsByteArray());
     }
     void extracted(Integer people,String start) throws Exception {
         var fields=new HashMap<String,Object>();
@@ -131,6 +144,57 @@ class BookingAssistantTest {
         if(people!=null)fields.put("people",people);
         if(start!=null)fields.put("start",start);
         arguments=json.writeValueAsString(fields);
+    }
+    @Test void recoverOnlyTheOwnersOpenDraftsWithoutCallingTheModelOrExtendingExpiry() throws Exception {
+        extracted(6,null);
+        String message="明天六个人开会，要投影";
+        var clarify=postJson("messages","alice",Map.of("message",message),200).path("data");
+        String old=clarify.path("draftId").asText();
+        extracted(6,"14:00");
+        var offer=postJson("messages","alice",Map.of("draftId",old,"message","两点"),200).path("data");
+        String id=offer.path("draftId").asText();
+        var stale=postJson("messages","alice",Map.of("message","另一场会议"),200).at("/data/draftId").asText();
+        store.transaction(c->Database.update(c,"UPDATE assistant_drafts SET expires_at=? WHERE draft_id=?",store.clock.millis(),stale));
+        long expiry=Long.parseLong(store.query("SELECT expires_at FROM assistant_drafts WHERE draft_id=?",id).get(0)[0]);
+        lastRequest.set(null);
+        getDraft("",null,401);
+        getDraft("/"+id,null,401);
+        assertThat(getDraft("","bobby",200).path("data").isEmpty()).isTrue();
+        getDraft("/"+id,"bobby",404);
+        getDraft("/"+old,"alice",404);
+        getDraft("/"+stale,"alice",404);
+        var list=getDraft("","alice",200).path("data");
+        assertThat(list.size()).isOne();
+        assertThat(list.at("/0/draftId").asText()).isEqualTo(id);
+        assertThat(list.at("/0/lastRequest").asText()).isEqualTo("两点");
+        assertThat(list.at("/0/expiresAt").asLong()).isEqualTo(expiry);
+        var restored=getDraft("/"+id,"alice",200).path("data");
+        assertThat(restored.path("offer")).isEqualTo(offer);
+        assertThat(restored.path("dialogue").get(0).asText()).contains(message);
+        assertThat(store.query("SELECT expires_at FROM assistant_drafts WHERE draft_id=?",id).get(0)[0]).isEqualTo(Long.toString(expiry));
+        assertThat(store.query("SELECT booking_id FROM assistant_receipts")).isEmpty();
+        assertThat(store.query("SELECT id FROM bookings")).isEmpty();
+        var selection=Map.of("draftId",id,"room",restored.at("/offer/rooms/0/id").intValue());
+        postJson("confirm","alice",selection,200);
+        assertThat(getDraft("/"+id,"alice",409).path("code").asText()).isEqualTo("ALREADY_BOOKED");
+        assertThat(getDraft("","alice",200).path("data").isEmpty()).isTrue();
+        assertThat(lastRequest.get()).isNull();
+    }
+
+    @Test void recentDraftsAreOrderedAndOlderActiveDraftsCanStillBeReopenedById() throws Exception {
+        var assistant=new BookingAssistant(store,null);
+        var user=new Accounts.User("alice",false);
+        var criteria=new BookingLanguageModel.Criteria(DAY,null,60,2,List.of(),null,null);
+        var newestFirst=new ArrayList<String>();
+        for(int i=0;i<12;i++){
+            String id=assistant.offer(user,criteria,List.of("员工：第"+i+"场会议"),false).draftId();
+            long expiry=store.clock.millis()+10_000+i;
+            store.transaction(c->Database.update(c,"UPDATE assistant_drafts SET expires_at=? WHERE draft_id=?",expiry,id));
+            newestFirst.add(0,id);
+        }
+        var list=getDraft("","alice",200).path("data");
+        assertThat(list.findValuesAsText("draftId")).containsExactlyElementsOf(newestFirst.subList(0,10));
+        getDraft("/"+newestFirst.get(11),"alice",200);
     }
     @Test void clarifyThenConfirmWithLiveConflictAndReplay() throws Exception {
         extracted(6,null);
@@ -148,6 +212,7 @@ class BookingAssistantTest {
         postJson("confirm","bobby",Map.of("draftId",draft,"room",room),404);
         postJson("confirm","alice",Map.of("draftId",draft,"room",9999),400);
         store.book(new Accounts.User("bobby",false),room,new BookingStore.Window(LocalDate.parse(DAY),840,900),"projector",6);
+        assertThat(getDraft("/"+draft,"alice",200).at("/data/offer")).isEqualTo(offer);
         var refreshed=postJson("confirm","alice",Map.of("draftId",draft,"room",room),409).get("data");
         assertThat(refreshed.get("state").asText()).isEqualTo("CHOICES");
         int other=refreshed.get("rooms").get(0).get("id").asInt();
@@ -158,6 +223,36 @@ class BookingAssistantTest {
         assertThat(postJson("confirm","alice",confirm,200).get("data")).isEqualTo(booked);
         assertThat(store.query("SELECT id FROM bookings WHERE owner_name='alice'")).hasSize(1);
     }
+    @Test void aLateEditCannotReopenAConfirmedDraft() throws Exception {
+        extracted(6,"14:00");
+        var offer=postJson("messages","alice",Map.of("message","明天两点，六个人开会"),200).path("data");
+        String draft=offer.path("draftId").asText();
+        int room=offer.at("/rooms/0/id").asInt();
+        var entered=new CountDownLatch(1);
+        var resume=new CountDownLatch(1);
+        var slowModel=mock(BookingLanguageModel.class);
+        when(slowModel.extract(any(),any(),anyList(),anyString())).thenAnswer(call -> {
+            entered.countDown();
+            assertThat(resume.await(15,TimeUnit.SECONDS)).isTrue();
+            return new BookingLanguageModel.Criteria(DAY,"14:00",60,7,List.of("projector"),null,null);
+        });
+        var otherInstance=new BookingAssistant(store,slowModel);
+        var executor=Executors.newSingleThreadExecutor();
+        try {
+            var edit=executor.submit(()->otherInstance.chat(new Accounts.User("alice",false),draft,"改成七个人"));
+            assertThat(entered.await(10,TimeUnit.SECONDS)).isTrue();
+            postJson("confirm","alice",Map.of("draftId",draft,"room",room),200);
+            resume.countDown();
+            var error=Assertions.assertThrows(ExecutionException.class,()->edit.get(10,TimeUnit.SECONDS));
+            assertThat(error.getCause()).isInstanceOfSatisfying(Problem.class,p->assertThat(p.code).isEqualTo("ALREADY_BOOKED"));
+            assertThat(store.query("SELECT draft_id FROM assistant_drafts WHERE owner_name='alice' AND confirmed=0")).isEmpty();
+            assertThat(store.query("SELECT draft_id FROM assistant_receipts WHERE owner_name='alice'")).hasSize(1);
+        } finally {
+            resume.countDown();
+            executor.shutdownNow();
+        }
+    }
+
     void blockOriginalTime() throws Exception {
         for(int room:List.of(2,3))
             store.book(new Accounts.User("bobby",false),room,new BookingStore.Window(LocalDate.parse(DAY),840,870),"projector",8);
@@ -227,8 +322,10 @@ class BookingAssistantTest {
         var user=new Accounts.User("alice",false);
         store.reschedule(user,original.path("bookingId").asText(),null,2,
                 new BookingStore.Window(LocalDate.parse(DAY),960,1020),8);
-        // A fresh service with an empty draft map, no model and a clock beyond the draft TTL.
+        // A fresh service without a model and with a clock beyond the draft TTL.
         var restarted=new BookingAssistant(new BookingStore(store.url,Clock.offset(store.clock,Duration.ofHours(1))),null);
+        restarted.discardExpired();
+        assertThat(store.query("SELECT draft_id FROM assistant_drafts WHERE draft_id=?",id)).isEmpty();
         assertThat(json.valueToTree((Object)restarted.confirm(user,id,2,"14:30")).toString()).isEqualTo(original.toString());
         assertThatThrownBy(()->restarted.confirm(user,id,2,null)).isInstanceOfSatisfying(Problem.class,e->assertThat(e.status).isEqualTo(409));
         assertThatThrownBy(()->restarted.confirm(user,id,3,"14:30")).isInstanceOfSatisfying(Problem.class,e->assertThat(e.status).isEqualTo(409));

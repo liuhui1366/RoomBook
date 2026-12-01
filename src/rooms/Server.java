@@ -178,7 +178,7 @@ public class Server {
                 db.transaction(c -> Database.update(c,"UPDATE accounts SET email=? WHERE username=?",email,user.name));
                 return new Response(200,"true");
             case "/admin/dead-letters/replay":
-                int changed=db.transaction(c -> Database.update(c,"UPDATE notices SET state='QUEUED',attempts=0 WHERE id=? AND state='DEAD'",field(p,"id")));
+                int changed=db.transaction(c -> Database.update(c,"UPDATE notices SET state='QUEUED',attempts=0,claim_token=NULL,delivery_due=NULL WHERE id=? AND state='DEAD'",field(p,"id")));
                 if(changed==0) throw new Problem(404,"Dead letter not found");
                 return new Response(200,"true");
             case "/admin/room-status":

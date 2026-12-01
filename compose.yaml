@@ -34,6 +34,11 @@ services:
       ROOMBOOK_AI_ENDPOINT: http://model-fixture:8000/v1/chat/completions
       ROOMBOOK_AI_MODEL: demo-fixture
       DASHSCOPE_API_KEY: demo-fixture
+      ROOMBOOK_SMTP_HOST: ${ROOMBOOK_SMTP_HOST:-}
+      ROOMBOOK_SMTP_PORT: ${ROOMBOOK_SMTP_PORT:-465}
+      ROOMBOOK_SMTP_USER: ${ROOMBOOK_SMTP_USER:-}
+      ROOMBOOK_SMTP_PASSWORD: ${ROOMBOOK_SMTP_PASSWORD:-}
+      ROOMBOOK_SMTP_FROM: ${ROOMBOOK_SMTP_FROM:-}
     ports:
       - "127.0.0.1:${ROOMBOOK_DEMO_PORT:-18080}:8080"
   demo:

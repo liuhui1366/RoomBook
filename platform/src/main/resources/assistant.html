@@ -13,11 +13,15 @@ nav{margin-bottom:12px}a{color:#195642}table{width:100%;border-collapse:collapse
 th,td{padding:6px 9px;text-align:left;border-bottom:1px solid #d6e1dc}#turns{overflow-x:auto}
 #subscriptions article{padding:10px 0;border-bottom:1px solid #d6e1dc}#subscriptions button{margin:0 8px 6px 0}
 #manual{margin:12px 0}#manual form{margin:12px 0}#manual select{font:inherit;padding:8px}
+#bookingTools:not([hidden]){display:flex;gap:10px;margin-bottom:8px}#bookingTools button,#savedDrafts button{background:#edf4ef;color:#195642}
+#savedDrafts button{display:block;width:100%;text-align:left;margin:6px 0;overflow-wrap:anywhere}
 </style>
 <main><nav><a id="switch" href="/assistant/reports">管理员报表问答</a></nav><h1>RoomBook 预约助手</h1>
 <section id="signin"><form id="auth"><label>员工账号<input name="username" autocomplete="username" required></label>
 <label>密码<input name="password" type="password" autocomplete="current-password" required></label><button>登录</button></form></section>
-<section id="assistant" hidden><div id="turns" aria-live="polite"></div><div id="retries"></div><div id="rooms"></div>
+<section id="assistant" hidden><div id="bookingTools" hidden>
+<button type="button" id="findDrafts">找回草稿</button><button type="button" id="newBooking" hidden>新建预约</button></div>
+<div id="savedDrafts" aria-live="polite"></div><div id="turns" aria-live="polite"></div><div id="retries"></div><div id="rooms"></div>
 <form id="chat"><label>会议需求<textarea name="message" maxlength="1000" rows="3" required placeholder="明天下午找一间带投影的会议室，6 个人，开一小时。"></textarea></label>
 <button>发送</button><button type="button" id="restart" hidden>新报表对话</button></form></section>
 <section id="waitPanel" hidden><h2>我的候补</h2><div id="subscriptions" aria-live="polite"></div>
@@ -34,7 +38,7 @@ th,td{padding:6px 9px;text-align:left;border-bottom:1px solid #d6e1dc}#turns{ove
 <script>
 const el=id=>document.getElementById(id);
 let token="",draft=null;
-let recoveryKey="";
+let recoveryKey="",draftKey="";
 const reporting=location.pathname==="/assistant/reports";
 if(reporting){
   document.title="RoomBook · 管理员报表问答";
@@ -55,37 +59,54 @@ async function post(path,body,isForm=false){
   const session=token;
   const response=await fetch("/api/"+path,{method:body===undefined?"GET":"POST",headers,body:isForm?body:JSON.stringify(body)});
   const result=await response.json();
+  if(session!==token)throw Error("登录状态已更新，请重试。");
   if(!response.ok && !(result.code==="ROOM_UNAVAILABLE" && result.data)){
-    if(result.code==="DRAFT_NOT_FOUND"){draft=null;el("rooms").replaceChildren();}
+    if(!reporting && closedDraft(result.code) && body?.draftId)forgetDraft(body.draftId);
     if(result.code==="CONVERSATION_EXPIRED")draft=null;
     if(reporting && response.status===403){
       token="";draft=null;el("turns").replaceChildren();el("signin").hidden=false;el("assistant").hidden=true;
       throw Error("报表仅对管理员开放，请使用管理员账号登录。");
     }
-    if(response.status===401 && session===token){token="";draft=null;el("rooms").replaceChildren();el("turns").replaceChildren();el("subscriptions").replaceChildren();el("waitNotices").replaceChildren();el("waitPanel").hidden=true;el("signin").hidden=false;el("assistant").hidden=true;}
-    throw Object.assign(Error(result.message||"请求失败"),{status:response.status});
+    if(response.status===401){
+      token="";draft=null;el("chat").reset();
+      for(const id of ["rooms","turns","savedDrafts","retries","subscriptions","waitNotices"])el(id).replaceChildren();
+      el("waitPanel").hidden=true;el("signin").hidden=false;el("assistant").hidden=true;
+    }
+    throw Object.assign(Error(result.message||"请求失败"),{status:response.status,code:result.code});
   }
   return result.data;
 }
+let submitting=false;
 async function submit(action){
+  if(submitting)return;
+  submitting=true;
   el("status").textContent="正在处理…";
   document.querySelectorAll("button").forEach(b=>b.disabled=true);
-  try{await action();el("status").textContent="";}catch(e){el("status").textContent=e.message;}
-  finally{document.querySelectorAll("button").forEach(b=>b.disabled=false);}
+  try{el("status").textContent=(await action())||"";}catch(e){el("status").textContent=e.message;}
+  finally{submitting=false;document.querySelectorAll("button").forEach(b=>b.disabled=false);}
 }
 el("auth").onsubmit=e=>{e.preventDefault();submit(async()=>{
+  const name=el("auth").elements.username.value.toLowerCase();
   const data=await post("login",new URLSearchParams(new FormData(el("auth"))),true);
-  recoveryKey="roombook.confirm."+el("auth").elements.username.value.toLowerCase();
+  recoveryKey="roombook.confirm."+name;
+  draftKey="roombook.draft."+name;
   token=data.token;el("auth").reset();el("signin").hidden=true;el("assistant").hidden=false;
   if(!reporting){
+    el("bookingTools").hidden=false;el("newBooking").hidden=true;
     showRetries();
-    el("waitPanel").hidden=false;
-    const select=el("waitForm").elements.room;
-    select.length=1;
-    for(const r of await post("rooms")) select.add(new Option(r.name,r.id));
-    await refreshWait();
+    const remembered=sessionStorage.getItem(draftKey);
+    const startup=await Promise.allSettled([remembered?restoreDraft(remembered):"",openWaitPanel()]);
+    for(const result of startup)if(result.status==="rejected")throw result.reason;
+    return startup[0].value;
   }
 });};
+async function openWaitPanel(){
+  el("waitPanel").hidden=false;
+  const select=el("waitForm").elements.room;
+  select.length=1;
+  for(const r of await post("rooms"))select.add(new Option(r.name,r.id));
+  await refreshWait();
+}
 function clockTime(minute){return [Math.floor(minute/60),minute%60].map(n=>String(n).padStart(2,"0")).join(":");}
 function endTime(start,duration){
   const [h,m]=start.split(":").map(Number),end=h*60+m+Number(duration);
@@ -104,6 +125,40 @@ el("waitForm").onsubmit=e=>{e.preventDefault();submit(async()=>{
 });};
 function actionButton(parent,title,action){
   const b=document.createElement("button");b.type="button";b.textContent=title;b.onclick=()=>submit(action);parent.append(b);
+}
+function closedDraft(code){return code==="DRAFT_NOT_FOUND" || code==="ALREADY_BOOKED";}
+function forgetDraft(id){
+  if(sessionStorage.getItem(draftKey)===id)sessionStorage.removeItem(draftKey);
+  if(draft===id){draft=null;el("rooms").replaceChildren();el("newBooking").hidden=true;}
+}
+el("newBooking").onclick=()=>submit(()=>{
+  forgetDraft(draft);el("turns").replaceChildren();el("savedDrafts").replaceChildren();
+  el("chat").reset();el("chat").elements.message.focus();
+});
+el("findDrafts").onclick=()=>submit(async()=>{
+  const list=el("savedDrafts");list.replaceChildren();
+  const summaries=await post("assistant/drafts");
+  if(!summaries.length){list.textContent="暂无可继续的预约草稿。";return;}
+  for(const item of summaries){
+    const c=item.criteria;
+    const expires=new Date(item.expiresAt).toLocaleTimeString("zh-CN",{hour:"2-digit",minute:"2-digit"});
+    const label=[item.lastRequest,c.date,c.start,c.people?c.people+" 人":null,expires+" 到期"].filter(Boolean).join(" · ");
+    actionButton(list,label,()=>restoreDraft(item.draftId));
+  }
+});
+async function restoreDraft(id){
+  if(pendingConfirmations()[id])return "上次确认的结果尚未收到，请点击“重试上次确认”。";
+  let saved;
+  try{saved=await post("assistant/drafts/"+encodeURIComponent(id));}
+  catch(e){
+    if(!closedDraft(e.code))throw e;
+    forgetDraft(id);el("savedDrafts").replaceChildren();
+    return e.code==="ALREADY_BOOKED"?"这份草稿已经确认。":"这份草稿已过期或已更新，可点击“找回草稿”查看。";
+  }
+  el("turns").replaceChildren();
+  for(const turn of saved.dialogue)line(turn);
+  render(saved.offer,false);
+  return "已恢复预约草稿。";
 }
 let generation=0;
 async function refreshWait(){
@@ -155,16 +210,22 @@ async function confirmChoice(request,label){
   };
   try{
     const result=await post("assistant/confirm",request);
-    clear();render(result);
+    clear();
+    const active=draft||sessionStorage.getItem(draftKey);
+    if(active && active!==request.draftId){
+      line(result.bookingId?result.message+" 编号 "+result.bookingId:"上次重试的方案已不可用，可在“找回草稿”中查看更新后的候选。");
+    }else render(result);
   }catch(e){
     if([400,403,404,409].includes(e.status))clear();
     else if(key===recoveryKey)showRetries();
     throw e;
   }
 }
-function render(data){
+function render(data,showMessage=true){
   el("rooms").replaceChildren();draft=data.state==="BOOKED"?null:data.draftId;
-  line(data.message+(data.bookingId?" 编号 "+data.bookingId:""));
+  if(draft)sessionStorage.setItem(draftKey,draft);else sessionStorage.removeItem(draftKey);
+  el("newBooking").hidden=!draft;el("savedDrafts").replaceChildren();
+  if(showMessage)line(data.message+(data.bookingId?" 编号 "+data.bookingId:""));
   const c=data.criteria;
   if(c.date && c.start && c.durationMinutes && c.people && data.state!=="BOOKED"){
     line([c.date+" "+c.start,c.durationMinutes+" 分钟",c.people+" 人",...c.equipment.map(x=>equipment[x]||x)].join(" · "));

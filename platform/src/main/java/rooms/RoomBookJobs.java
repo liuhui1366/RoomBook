@@ -21,7 +21,7 @@ final class RoomBookJobs {
         store.tick();
     }
 
-    @Scheduled(fixedDelay = 30_000)
+    @Scheduled(fixedDelayString = "${roombook.mail.poll-ms:30000}")
     void deliverNotifications() {
         delivery.run();
     }

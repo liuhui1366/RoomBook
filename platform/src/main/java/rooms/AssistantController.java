@@ -31,12 +31,21 @@ class AssistantController {
         return reply(200,"OK",result.answer().message(),result);
     }
 
-    private Accounts.User user(String header) {
+    private Accounts.User user(String header) throws SQLException {
         return accounts.authenticate(header!=null && header.startsWith("Bearer ")?header.substring(7):"");
     }
     private ResponseEntity<Envelope> reply(int status,String code,String message,Object data) {
         return ResponseEntity.status(status).cacheControl(CacheControl.noStore())
                 .body(new Envelope(code,message,UUID.randomUUID().toString(),data));
+    }
+    @GetMapping("/api/assistant/drafts")
+    ResponseEntity<Envelope> recentDrafts(@RequestHeader(value="Authorization",required=false) String header) throws SQLException {
+        return reply(200,"OK","已读取最近草稿",assistant.recent(user(header)));
+    }
+    @GetMapping("/api/assistant/drafts/{id}")
+    ResponseEntity<Envelope> getDraft(@RequestHeader(value="Authorization",required=false) String header,
+                                      @PathVariable String id) throws SQLException {
+        return reply(200,"OK","已读取预约草稿",assistant.load(user(header),id));
     }
     @PostMapping("/api/assistant/messages")
     ResponseEntity<Envelope> chat(@RequestHeader(value="Authorization",required=false) String header,

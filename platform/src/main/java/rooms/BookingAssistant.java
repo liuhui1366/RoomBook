@@ -1,10 +1,12 @@
 package rooms;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.*;
 import java.time.format.DateTimeParseException;
 import java.util.*;
-import java.util.concurrent.ConcurrentHashMap;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import rooms.BookingLanguageModel.Criteria;
@@ -15,18 +17,17 @@ final class BookingAssistant {
     record Alternative(Room room, String start, String end, int shiftMinutes) {}
     record Reply(String state, String draftId, Criteria criteria, String message, List<Room> rooms,
                  List<Alternative> alternatives, String bookingId) {}
-    private static final class Draft {
-        final String owner;
-        final Instant expires;
-        final List<String> dialogue;
-        final Reply offer;
-        boolean confirmed;
-        Draft(String owner, Instant expires, List<String> dialogue, Reply offer) {
-            this.owner=owner; this.expires=expires; this.dialogue=dialogue; this.offer=offer;
+    record Draft(List<String> dialogue, Reply offer) {
+        String lastRequest() {
+            for (int i=dialogue.size()-1;i>=0;i--) {
+                String turn=dialogue.get(i);
+                if (turn.startsWith("员工：")) return turn.substring("员工：".length());
+            }
+            return offer.message();
         }
     }
-
-    private final Map<String,Draft> drafts = new ConcurrentHashMap<>();
+    record DraftSummary(String draftId,String lastRequest,Criteria criteria,long expiresAt) {}
+    private static final ObjectMapper JSON=new ObjectMapper();
     private final BookingStore store;
     private final BookingLanguageModel model;
 
@@ -36,37 +37,53 @@ final class BookingAssistant {
     }
 
     @Scheduled(fixedDelay=60000)
-    void discardExpired() {
-        Instant now=store.clock.instant();
-        drafts.values().removeIf(d -> !now.isBefore(d.expires));
+    void discardExpired() throws SQLException {
+        try(var c=store.open()) {
+            Database.update(c,"DELETE FROM assistant_drafts WHERE expires_at<=?",store.clock.millis());
+        }
     }
 
-    private Draft find(Accounts.User user,String id) {
-        Draft d=id==null ? null : drafts.get(id);
-        if(d==null || !d.owner.equals(user.name) || !store.clock.instant().isBefore(d.expires))
-            throw new Problem(404,"DRAFT_NOT_FOUND","预约草稿已失效，请重新描述需求");
-        return d;
+    private Problem unavailable() {
+        return new Problem(404,"DRAFT_NOT_FOUND","预约草稿已失效，请重新描述需求");
+    }
+
+    private Draft find(Connection c,Accounts.User user,String id) throws SQLException {
+        var rows=Database.rows(c,"SELECT confirmed,payload FROM assistant_drafts WHERE draft_id=? AND owner_name=? AND expires_at>?",
+                id,user.name,store.clock.millis());
+        if(rows.isEmpty()) throw unavailable();
+        if("1".equals(rows.get(0)[0])) throw new Problem(409,"ALREADY_BOOKED","该预约已经确认");
+        return decode(rows.get(0)[1]);
+    }
+
+    private Draft decode(String payload) throws SQLException {
+        try { return JSON.readValue(payload,Draft.class); }
+        catch(JsonProcessingException e) { throw new SQLException("Cannot read assistant draft",e); }
+    }
+
+    Draft load(Accounts.User user,String id) throws SQLException {
+        if(id==null || id.length()!=36) throw unavailable();
+        try(var c=store.open()) { return find(c,user,id); }
+    }
+
+    List<DraftSummary> recent(Accounts.User user) throws SQLException {
+        var rows=store.query("SELECT expires_at,payload FROM assistant_drafts WHERE owner_name=? AND confirmed=0 AND expires_at>? "+
+                "ORDER BY expires_at DESC,draft_id DESC FETCH FIRST 10 ROWS ONLY",user.name,store.clock.millis());
+        List<DraftSummary> result=new ArrayList<>();
+        for(String[] row:rows) {
+            Draft draft=decode(row[1]);
+            result.add(new DraftSummary(draft.offer().draftId(),draft.lastRequest(),draft.offer().criteria(),Long.parseLong(row[0])));
+        }
+        return result;
     }
 
     Reply chat(Accounts.User user,String id,String message) throws SQLException {
         if(message==null || message.isBlank() || message.length()>1000) throw new Problem(400,"请输入 1–1000 字的预约需求");
-        if(id==null) return turn(user,null,message);
-        Draft d=find(user,id);
-        synchronized(d) {
-            find(user,id);
-            if(d.confirmed) throw new Problem(409,"ALREADY_BOOKED","该预约已经确认");
-            Reply reply=turn(user,d,message);
-            drafts.remove(id,d);
-            return reply;
-        }
-    }
-
-    private Reply turn(Accounts.User user,Draft previous,String message) throws SQLException {
+        Draft previous=id==null ? null : load(user,id);
         List<String> context=previous==null ? List.of() : previous.dialogue;
         Criteria c=model.extract(LocalDateTime.now(store.clock),previous==null ? null : previous.offer.criteria(),context,message);
         List<String> dialogue=new ArrayList<>(context.subList(Math.max(0,context.size()-6),context.size()));
         dialogue.add("员工："+message);
-        return offer(user,c,dialogue,false);
+        return offer(user,c,dialogue,false,id);
     }
 
     private BookingStore.Window window(Criteria c,String start) {
@@ -123,6 +140,10 @@ final class BookingAssistant {
     }
 
     Reply offer(Accounts.User user,Criteria raw,List<String> dialogue,boolean conflict) throws SQLException {
+        return offer(user,raw,dialogue,conflict,null);
+    }
+
+    private Reply offer(Accounts.User user,Criteria raw,List<String> dialogue,boolean conflict,String previousId) throws SQLException {
         List<String> missing=new ArrayList<>();
         LocalDate today=LocalDate.now(store.clock);
         try {
@@ -180,30 +201,39 @@ final class BookingAssistant {
         Reply reply=new Reply(state,id,c,prompt,List.copyOf(rooms),alternatives,null);
         var history=new ArrayList<>(dialogue);
         history.add("助手："+prompt);
-        drafts.put(id,new Draft(user.name,store.clock.instant().plusSeconds(600),List.copyOf(history),reply));
+        String payload;
+        try { payload=JSON.writeValueAsString(new Draft(history,reply)); }
+        catch(JsonProcessingException e) { throw new SQLException("Cannot persist assistant draft",e); }
+        store.transaction(connection -> {
+            // Model inference and availability queries finish before taking this lock.
+            if(previousId!=null) {
+                BookingStore.lockQuotaOwner(connection,user.name);
+                if(Database.update(connection,"DELETE FROM assistant_drafts WHERE draft_id=? AND owner_name=? AND confirmed=0 AND expires_at>?",
+                        previousId,user.name,store.clock.millis())!=1) {
+                    find(connection,user,previousId); // Distinguish a confirmed draft from a stale one.
+                    throw unavailable();
+                }
+            }
+            Database.update(connection,"INSERT INTO assistant_drafts(draft_id,owner_name,expires_at,payload) VALUES (?,?,?,?)",
+                    id,user.name,store.clock.instant().plusSeconds(600).toEpochMilli(),payload);
+            return null;
+        });
         return reply;
     }
 
     Reply confirm(Accounts.User user,String id,int room,String selectedStart) throws SQLException {
         if(id==null || id.length()!=36) throw new Problem(404,"DRAFT_NOT_FOUND","预约草稿已失效");
-        Draft d=drafts.get(id);
-        if(d==null || !d.owner.equals(user.name)) return confirmOrReplay(user,id,room,selectedStart,null);
-        synchronized(d) {
-            try {
-                Reply result=confirmOrReplay(user,id,room,selectedStart,d);
-                d.confirmed=true;
-                return result;
-            } catch(Problem e) {
-                if(!Set.of("SLOT_CONFLICT","ROOM_CHANGED","ROOM_DISABLED","ROOM_CLOSED","ROOM_MAINTENANCE",
-                        "CAPACITY_EXCEEDED","CONFLICT","TIME_OUT_OF_RANGE","APPROVAL_CLOSED").contains(e.code)) throw e;
-                Reply refreshed=offer(user,d.offer.criteria(),d.dialogue,true);
-                drafts.remove(id,d);
-                return refreshed;
-            }
+        try {
+            return confirmOrReplay(user,id,room,selectedStart);
+        } catch(Problem e) {
+            if(!Set.of("SLOT_CONFLICT","ROOM_CHANGED","ROOM_DISABLED","ROOM_CLOSED","ROOM_MAINTENANCE",
+                    "CAPACITY_EXCEEDED","CONFLICT","TIME_OUT_OF_RANGE","APPROVAL_CLOSED").contains(e.code)) throw e;
+            Draft d=load(user,id);
+            return offer(user,d.offer.criteria(),d.dialogue,true,id);
         }
     }
 
-    private Reply confirmOrReplay(Accounts.User user,String id,int room,String selectedStart,Draft d) throws SQLException {
+    private Reply confirmOrReplay(Accounts.User user,String id,int room,String selectedStart) throws SQLException {
         return store.transaction(connection -> {
             BookingStore.lockQuotaOwner(connection,user.name);
             var rows=Database.rows(connection,"SELECT room,preferred_start,chosen_start,booked_day,duration_min,attendees,equipment,booking_id "+
@@ -217,13 +247,14 @@ final class BookingAssistant {
                         r[6].isEmpty()?List.of():List.of(r[6].split(",")),null,null);
                 return receipt(id,booked,r[7]);
             }
-            if(d==null || find(user,id)!=d)
-                throw new Problem(404,"DRAFT_NOT_FOUND","没有此草稿的确认回执，请重新描述需求");
+            Draft d=find(connection,user,id);
             Criteria c=d.offer.criteria();
             String start=selectedStart==null ? c.start() : selectedStart;
             boolean exact=Objects.equals(start,c.start()) && d.offer.rooms().stream().anyMatch(r -> r.id()==room);
             boolean alternative=d.offer.alternatives().stream().anyMatch(a -> a.room().id()==room && a.start().equals(start));
             if(!exact && !alternative) throw new Problem(400,"请从本次结果中选择会议室和时段");
+            if(Database.update(connection,"UPDATE assistant_drafts SET confirmed=1 WHERE draft_id=? AND owner_name=? AND expires_at>?",
+                    id,user.name,store.clock.millis())!=1) throw unavailable();
             var window=window(c,start);
             String needs=String.join(",",c.equipment());
             String booking=store.createBookings(connection,user,room,window,needs,c.people(),1).get(0)[0];

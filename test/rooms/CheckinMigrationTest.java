@@ -14,7 +14,7 @@ final class CheckinMigrationTest {
         accounts.register("mixed","a-secure-user-password");
         initial.transaction(c -> {
             Database.update(c,"ALTER TABLE bookings DROP COLUMN checkin_required RESTRICT");
-            Database.update(c,"DELETE FROM schema_history WHERE version>=4");
+            Database.update(c,"DELETE FROM schema_history WHERE version IN (4,5)");
             seed(c,"denied","/legacy","EXPIRED",today,false);
             seed(c,"timed-out","/legacy","EXPIRED",today,false);
             Database.update(c,"INSERT INTO admin_log(operation,target,reason) VALUES ('deny','denied','Unavailable')");

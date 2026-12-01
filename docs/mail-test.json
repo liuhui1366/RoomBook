@@ -1,0 +1,12 @@
+{
+  "started_utc": "2026-12-01T15:48:34.665804+00:00",
+  "docker": "29.9.3 / 32 CPUs / 8120287232 bytes",
+  "image_id": "sha256:233ba871edc89641d680ccf39111c0634accb4af7c02d6c5663ce0e9d9dab297",
+  "mail": {
+    "smtp_messages": 4,
+    "unique_message_ids": 4,
+    "expired_claim_recovered": true,
+    "transient_failure_retried": true,
+    "dead_letter_replayed": true
+  }
+}

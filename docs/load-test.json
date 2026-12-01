@@ -1,0 +1,59 @@
+{
+  "started_utc": "2026-12-01T15:45:28.333185+00:00",
+  "docker": "29.9.3 / 32 CPUs / 8120287232 bytes",
+  "image_id": "sha256:233ba871edc89641d680ccf39111c0634accb4af7c02d6c5663ce0e9d9dab297",
+  "load": {
+    "hot": {
+      "requests": 1152,
+      "seconds": 3.969,
+      "requests_per_second": 290.2,
+      "p95_ms": 50.76,
+      "http_status": {
+        "201": 96,
+        "409": 1056
+      },
+      "matched_bookings_slots_notices": 96,
+      "innodb_row_lock_waits": 1055,
+      "innodb_total_row_lock_wait_ms": 10464,
+      "hikari_peak_waiters_per_instance": [
+        3,
+        3
+      ],
+      "pool_samples": 178
+    },
+    "same_room": {
+      "requests": 1152,
+      "seconds": 2.472,
+      "requests_per_second": 466.1,
+      "p95_ms": 27.51,
+      "http_status": {
+        "201": 1152
+      },
+      "matched_bookings_slots_notices": 1152,
+      "innodb_row_lock_waits": 1056,
+      "innodb_total_row_lock_wait_ms": 9615,
+      "hikari_peak_waiters_per_instance": [
+        2,
+        2
+      ],
+      "pool_samples": 115
+    },
+    "spread": {
+      "requests": 1152,
+      "seconds": 1.253,
+      "requests_per_second": 919.4,
+      "p95_ms": 40.86,
+      "http_status": {
+        "201": 1152
+      },
+      "matched_bookings_slots_notices": 1152,
+      "innodb_row_lock_waits": 0,
+      "innodb_total_row_lock_wait_ms": 0,
+      "hikari_peak_waiters_per_instance": [
+        2,
+        2
+      ],
+      "pool_samples": 58
+    }
+  }
+}

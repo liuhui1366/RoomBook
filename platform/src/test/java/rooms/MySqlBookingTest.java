@@ -46,8 +46,10 @@ class MySqlBookingTest {
         String day="2031-02-11";
         var query=new ReportAssistant.Query("rank",day,day,null,null,null,null,3,null);
         when(model.call(eq("queryUsageReport"),anyString(),anyString(),anyString(),any(),eq(ReportAssistant.Query.class))).thenReturn(query);
-        String token=UUID.randomUUID().toString();
-        accounts.saveSession(token,new Accounts.User("admin",true));
+        String admin="it_"+UUID.randomUUID().toString().replace("-","");
+        accounts.register(admin,"room-test-password");
+        jdbc.update("UPDATE accounts SET is_admin=1 WHERE username=?",admin);
+        String token=accounts.login(admin,"room-test-password","local");
         var request=HttpRequest.newBuilder(URI.create("http://127.0.0.1:"+port+"/api/admin/assistant/reports"))
                 .header("Authorization","Bearer "+token).header("Content-Type","application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(java.util.Map.of("message","2031年2月11日使用率排名")))).build();

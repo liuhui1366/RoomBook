@@ -43,6 +43,9 @@ class ChineseAssistantEvalTest {
 
     static BookingStore fixture(boolean full) throws SQLException {
         var db = new BookingStore("jdbc:derby:memory:eval"+UUID.randomUUID()+";create=true",CLOCK);
+        try(var c=db.open()) {
+            Database.update(c,"INSERT INTO accounts(username,salt,verifier,is_admin) VALUES ('eval','-','-',0)");
+        }
         if (full) db.transaction(c -> {
             // Fixture rooms have no available slots, so the assistant exercises its conflict path.
             Database.update(c,"UPDATE rooms SET enabled=0");

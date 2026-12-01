@@ -7,7 +7,10 @@ import org.junit.*;
 import java.io.*;
 import java.net.*;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.time.Duration;
 import java.time.LocalDate;
+import java.util.Base64;
 import java.util.UUID;
 import static org.junit.Assert.*;
 
@@ -62,18 +65,42 @@ public class HttpSuite {
     }
 
     private String signUp(String username) throws Exception {
-        String fields = "username="+username+"&password=http-test-password";
-        request("POST","/register",null,fields,201,"OK");
-        return request("POST","/login",null,fields,200,"OK").get("token").asText();
+        request("POST","/register",null,"username="+username+"&password=http-test-password",201,"OK");
+        return loginEmployee(username);
+    }
+
+    private String loginEmployee(String username) throws Exception {
+        return request("POST","/login",null,"username="+username+"&password=http-test-password",200,"OK").get("token").asText();
     }
 
     private String booking(int room) {
         return "date="+day+"&room="+room+"&start=10:00&end=11:00&attendees=2";
     }
 
+    @Test public void deliveryRecoversExpiredClaimsAndPreservesInbox() throws Exception {
+        String id=request("POST","/bookings",alice,booking(1),201,"OK").get("id").asText();
+        db.transaction(c->Database.update(c,"UPDATE notices SET state='SENDING',claim_token='old',delivery_due=? WHERE booking=?",
+                java.sql.Timestamp.valueOf("2000-01-01 00:00:00"),id));
+        new Delivery(db).run();
+        assertArrayEquals(new String[]{"INBOX_ONLY","1",null,null},db.query(
+                "SELECT state,attempts,claim_token,delivery_due FROM notices WHERE booking=?",id).get(0));
+    }
+
     private String loginAdmin() throws Exception {
         accounts.bootstrap("http-admin-password");
         return request("POST","/login",null,"username=admin&password=http-admin-password",200,"OK").get("token").asText();
+    }
+
+    @Test public void loginTokenIsStoredAsADigestAndExpiresAtEightHours() throws Exception {
+        String digest = Base64.getEncoder().encodeToString(MessageDigest.getInstance("SHA-256")
+                .digest(alice.getBytes(StandardCharsets.UTF_8)));
+        assertEquals(digest,db.query("SELECT token_hash FROM login_sessions WHERE owner_name='alice'").get(0)[0]);
+        clock.now = clock.now.plus(Duration.ofHours(8)).minusMillis(1);
+        request("GET","/rooms",alice,null,200,"OK");
+        String renewed = loginEmployee("alice");
+        clock.now = clock.now.plusMillis(1);
+        request("GET","/rooms",alice,null,401,"UNAUTHORIZED");
+        request("GET","/rooms",renewed,null,200,"OK");
     }
 
     @Test public void decisionDistinguishesRejectionFromTimeout() throws Exception {
@@ -88,6 +115,7 @@ public class HttpSuite {
         request("POST","/bookings",bob,booking(1),201,"OK");
         clock.now = LocalDate.parse(day).atTime(10,0).atZone(clock.getZone()).toInstant();
         db.tick();
+        bob = loginEmployee("bobby");
         assertEquals("EXPIRED",request("GET","/my-bookings?date="+day,bob,null,200,"OK").get(0).get("status").asText());
         assertTrue(db.query("SELECT booking FROM slots WHERE room=1").isEmpty());
     }
@@ -181,6 +209,7 @@ public class HttpSuite {
             clock.now = LocalDate.parse(day).atTime(10,15).atZone(clock.getZone()).toInstant();
             db.tick();
             db.tick();
+            alice = loginEmployee("alice");
             int matches = 0;
             for (JsonNode notice : request("GET","/notifications",alice,null,200,"OK")) {
                 if (!"NO_SHOW".equals(notice.path("kind").asText()) || !id.equals(notice.path("booking").asText())) continue;
@@ -193,10 +222,11 @@ public class HttpSuite {
             assertEquals(1,matches);
             day = LocalDate.parse(day).plusDays(1).toString();
         }
-        assertEquals(0,request("GET","/notifications",bob,null,200,"OK").size());
+        assertEquals(0,request("GET","/notifications",loginEmployee("bobby"),null,200,"OK").size());
         request("POST","/bookings",alice,booking(1),403,"BOOKING_SUSPENDED");
         clock.now = clock.now.plus(java.time.Duration.ofDays(7));
         day = LocalDate.now(clock).plusDays(1).toString();
+        alice = loginEmployee("alice");
         request("POST","/bookings",alice,booking(1),201,"OK");
     }
 

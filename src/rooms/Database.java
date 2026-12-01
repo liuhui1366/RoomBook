@@ -145,6 +145,23 @@ class Database {
                         "attendees INT NOT NULL,equipment VARCHAR(120) NOT NULL)");
                 update(c,"INSERT INTO schema_history(version) VALUES (7)");
             }
+            if (!hasTable(c,"LOGIN_SESSIONS")) {
+                update(c,"CREATE TABLE login_sessions(token_hash CHAR(44) PRIMARY KEY,owner_name VARCHAR(40) NOT NULL REFERENCES accounts(username) ON DELETE CASCADE,expires_at BIGINT NOT NULL)");
+                update(c,"CREATE INDEX session_expiry ON login_sessions(expires_at)");
+                update(c,"CREATE TABLE assistant_drafts(draft_id VARCHAR(36) PRIMARY KEY,owner_name VARCHAR(40) NOT NULL REFERENCES accounts(username) ON DELETE CASCADE,expires_at BIGINT NOT NULL,confirmed SMALLINT DEFAULT 0 NOT NULL,payload CLOB NOT NULL)");
+                update(c,"CREATE INDEX draft_expiry ON assistant_drafts(expires_at)");
+                update(c,"INSERT INTO schema_history(version) VALUES (8)");
+            }
+            if (rows(c,"SELECT version FROM schema_history WHERE version=9").isEmpty()) {
+                update(c,"CREATE INDEX active_drafts_by_owner ON assistant_drafts(owner_name,confirmed,expires_at,draft_id)");
+                update(c,"INSERT INTO schema_history(version) VALUES (9)");
+            }
+            if (rows(c,"SELECT version FROM schema_history WHERE version=10").isEmpty()) {
+                update(c,"ALTER TABLE notices ADD COLUMN claim_token VARCHAR(36)");
+                update(c,"ALTER TABLE notices ADD COLUMN delivery_due TIMESTAMP");
+                update(c,"CREATE INDEX notices_delivery ON notices(state,delivery_due,created)");
+                update(c,"INSERT INTO schema_history(version) VALUES (10)");
+            }
             return null;
         });
     }
